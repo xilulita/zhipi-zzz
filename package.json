@@ -1,6 +1,6 @@
 {
   "name": "ziweixing",
-  "version": "1.5.3",
+  "version": "1.5.7",
   "description": "紫微星 · AI 作文批改桌面版",
   "private": true,
   "license": "MIT",
@@ -47,12 +47,21 @@
       "!assets/export_print.css",
       "!assets/*.part.js",
       "!assets/*.part.html",
-      "!assets/vendor/**"
+      "!assets/vendor/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/linux/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/x64/DirectML.dll",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/x64/dxcompiler.dll"
     ],
     "extraResources": [
       {
         "from": "build/icon.ico",
         "to": "app-brand.ico"
+      },
+      {
+        "from": "build/ocr-models",
+        "to": "ocr-models"
       }
     ],
     "asar": true,
@@ -84,6 +93,13 @@
       "uninstallDisplayName": "紫微星",
       "include": "build/installer.nsh",
       "unicode": true
-    }
+    },
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/bin/**"
+    ]
+  },
+  "dependencies": {
+    "onnxruntime-node": "^1.31.1",
+    "paddleocr": "^1.2.1"
   }
 }

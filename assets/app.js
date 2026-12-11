@@ -501,9 +501,161 @@
     if (c2) {
       state.gradeId = c2.gradeId || state.gradeId;
       registerDraft(c2);      // 上传即写入历史，未批改也能找到
+      kickOcr(c2);            // 本地 OCR 与批改并行，先准备好每一行的行框
     }
     renderThumbs(); renderTabs(); renderCanvas(); renderReport(); syncDemoUI();
     _uploading = false;
+  }
+
+  /* ================= 本地 OCR（PaddleOCR · 主进程） =================
+   * 安装即用：模型打包在应用里，由主进程加载，不需要联网或填任何 Key。
+   * 上传后后台识别当前页，给出「每一行的文字 + 行框」，
+   * 批注坐标由 ZPOCR 按行框重新计算，不再用模型猜的方块。 */
+  function loadImg(url) {
+    return new Promise((resolve, reject) => {
+      const im = new Image();
+      im.onload = () => resolve(im);
+      im.onerror = () => reject(new Error('图片解码失败'));
+      im.src = url;
+    });
+  }
+
+  async function ocrPage(d, pageIdx) {
+    if (!d || !d.realImg) return null;
+    if (!(window.ZPNATIVE && window.ZPNATIVE.ocr)) return null;
+    d.ocrPages = d.ocrPages || {};
+    if (d.ocrPages[pageIdx]) return d.ocrPages[pageIdx];
+    d.ocrBusy = d.ocrBusy || {};
+    if (d.ocrBusy[pageIdx]) return null;
+    d.ocrBusy[pageIdx] = true;
+    try {
+      const pg = (d.pages && d.pages.length) ? d.pages[pageIdx] : d;
+      const url = (pg && pg.img) || d.img;
+      if (!url) return null;
+      const img = await loadImg(url);
+      /* 送进 OCR 的像素与界面显示同一张图（同一坐标系），
+       * 上限 1600px：再大对行框精度没有帮助，只会拖慢识别。 */
+      const MAXS = 1600;
+      const w0 = img.naturalWidth || img.width;
+      const h0 = img.naturalHeight || img.height;
+      const sc = Math.min(1, MAXS / Math.max(w0, h0));
+      const w = Math.round(w0 * sc), h = Math.round(h0 * sc);
+      const cv = document.createElement('canvas');
+      cv.width = w; cv.height = h;
+      const cx = cv.getContext('2d');
+      cx.drawImage(img, 0, 0, w, h);
+      const px = cx.getImageData(0, 0, w, h).data;
+      const rgb = new Uint8Array(w * h * 3);
+      for (let i = 0, j = 0; i < px.length; i += 4) {
+        rgb[j++] = px[i]; rgb[j++] = px[i + 1]; rgb[j++] = px[i + 2];
+      }
+      const t0 = Date.now();
+      const r = await window.ZPNATIVE.ocr(rgb, w, h);
+      if (!r || !Array.isArray(r.lines) || !r.lines.length) throw new Error('OCR 未识别到文字');
+      r.at = Date.now();
+      r.totalMs = Date.now() - t0;
+      d.ocrPages[pageIdx] = r;
+      d.ocrError = '';
+      return r;
+    } catch (e) {
+      d.ocrError = String((e && e.message) || e);
+      return null;
+    } finally {
+      d.ocrBusy[pageIdx] = false;
+    }
+  }
+
+  /* 识别校对：把模型识别出的原文与本地 OCR 全文做二元组相似度比对。
+   * 两边差得太多，说明模型可能读错字——批改依据错了，后面点评再准也偏。
+   * 只在 OCR 置信度高时提示，避免手写难认时反过来冤枉模型。 */
+  function ocrCheckOf(d) {
+    const pages = d.ocrPages || {};
+    const keys = Object.keys(pages).sort((a, b) => (+a) - (+b));
+    if (!keys.length || !(d.result && d.result.essay)) return null;
+    const norm = s => (window.ZPOCR ? window.ZPOCR.norm(s) : String(s || '').replace(/\s/g, ''));
+    const ocrText = keys.map(k => (pages[k].lines || []).map(l => l.t).join('')).join('');
+    const aiText = (d.result.essay.paras || []).join('');
+    const A = norm(ocrText), B = norm(aiText);
+    if (A.length < 80 || B.length < 80) return null;
+    const grams = s => {
+      const set = new Set();
+      for (let i = 0; i < s.length - 1; i++) set.add(s.slice(i, i + 2));
+      return set;
+    };
+    const ga = grams(A), gb = grams(B);
+    let inter = 0;
+    ga.forEach(g => { if (gb.has(g)) inter++; });
+    const sim = (2 * inter) / ((ga.size + gb.size) || 1);
+    let confSum = 0, lenSum = 0;
+    keys.forEach(k => (pages[k].lines || []).forEach(l => {
+      const n = String(l.t || '').length;
+      confSum += (Number(l.c) || 0) * n; lenSum += n;
+    }));
+    const conf = lenSum ? confSum / lenSum : 0;
+    return { sim: sim, conf: conf, ocrLen: A.length, aiLen: B.length };
+  }
+
+  /* 校对结果要等"识别 + 批改"都完成才能算：OCR 通常先于批改结束，
+   * 所以不能只在 OCR 完成时算一次，渲染报告时再补一次（按文本长度做缓存键）。 */
+  function ensureOcrCheck(d) {
+    if (!d || !d.result || !d.ocrPages) return d && d.ocrCheck;
+    /* 多页稿必须等每一页都识别完再比：只拿第 1 页 OCR 和整篇原文比，
+     * 相似度必然偏低，会误报"识别差异大"。 */
+    const need = (d.pages && d.pages.length) || 1;
+    if (Object.keys(d.ocrPages).length < need) return d.ocrCheck || null;
+    const sig = (d.result.essay && (d.result.essay.paras || []).join('').length || 0) + '|' + Object.keys(d.ocrPages).length;
+    if (d.ocrCheck && d.ocrCheckSig === sig) return d.ocrCheck;
+    d.ocrCheck = ocrCheckOf(d);
+    d.ocrCheckSig = sig;
+    return d.ocrCheck;
+  }
+
+  /* 多页稿：模型常把所有批注都写在第 1 页。等各页 OCR 都到位后，
+   * 用"这句话在哪一页的 OCR 里能找到"来纠正页码——
+   * 当前页找不到、别的页能找到，就挪过去，少一页空白、少一页堆满。 */
+  function reconcileAnnoPages(d) {
+    const pages = d.ocrPages || {};
+    const keys = Object.keys(pages);
+    if (keys.length < 2 || !(d.result && Array.isArray(d.result.annos)) || !window.ZPOCR) return false;
+    let moved = 0;
+    d.result.annos.forEach(a => {
+      const q = a.quote || a.word;
+      if (!q) return;
+      const cur = Math.max(1, Math.min(keys.length, a.page || 1)) - 1;
+      if (pages[cur] && window.ZPOCR.canLocate(q, a.word, pages[cur])) return;
+      for (const k of keys) {
+        if (+k === cur) continue;
+        if (window.ZPOCR.canLocate(q, a.word, pages[k])) { a.page = +k + 1; moved++; break; }
+      }
+    });
+    return moved > 0;
+  }
+
+  /* 后台把这份作文的每一页都识别一遍；识别完重绘一次让批注落点更新 */
+  function kickOcr(d) {
+    if (!d || !d.realImg) return;
+    /* 失败一次就不再每个 render 都重试：模型缺失/内存不足这类问题
+     * 重试也修不好，只会让画板反复卡一下。 */
+    if (d.ocrError && d.ocrTried) return;
+    d.ocrTried = true;
+    const n = (d.pages && d.pages.length) || 1;
+    let i = 0;
+    const step = async () => {
+      if (i >= n) {
+        ensureOcrCheck(d);
+        const moved = reconcileAnnoPages(d);
+        if (activeDoc() === d) {
+          if (moved) renderTabs();
+          renderCanvas(); renderReport();
+        }
+        return;
+      }
+      const idx = i++;
+      await ocrPage(d, idx);
+      if (activeDoc() === d) renderCanvas();
+      step();
+    };
+    step();
   }
 
   function renderThumbs() {
@@ -832,6 +984,8 @@
       return;
     }
     requestAnimationFrame(applyPaperBg);
+    /* 老记录 / 切到新页时还没有行框：补跑本地 OCR，完成后重绘以校正批注落点 */
+    if (d.realImg && (!d.ocrPages || !d.ocrPages[(d.page || 0)])) kickOcr(d);
     const showcase = !d.result;   // 无正式结果 = 纯展示态
     wrap.innerHTML = `
       <div class="board-frame ${showcase ? 'showcase' : ''}">
@@ -1213,6 +1367,10 @@
     const curPage = (d.page || 0) + 1;
     srcAnnos.forEach(a => { if (!a.page || a.page > totalPages) a.page = 1; });
     const A = totalPages > 1 ? srcAnnos.filter(a => a.page === curPage) : srcAnnos;
+    /* 用本地 OCR 的文字行把批注钉到真实位置：
+     * 定不到就 located=false，宁可不画，也不让线甩到纸面空白处。 */
+    const ocr = d.ocrPages && d.ocrPages[curPage - 1];
+    if (ocr && window.ZPOCR) window.ZPOCR.anchor(A, ocr);
     const L = A.filter(a => a.side === 'left'), R = A.filter(a => a.side === 'right');
     // 以实际可用容器为准（扣掉滚动条与内边距），避免批注卡压住正文
     const host = document.querySelector('.board-frame') || $('#canvasWrap');
@@ -1271,8 +1429,9 @@
 
 
   function annoHTML(a) {
+    const off = (a.anchor === 'none' || a.noLoc) ? '<span class="anno-off">未定位到原文</span>' : '';
     return `<div class="anno-row ${a.side}"><div class="anno ${a.type}" data-a="${a.id}">
-      <div class="lb"><span class="anno-no">${a.no || ''}</span>${typeLabel(a.type)}</div>
+      <div class="lb"><span class="anno-no">${a.no || ''}</span>${typeLabel(a.type)}${off}</div>
       <div class="tx">${a.html}</div>
     </div></div>`;
   }
@@ -1991,7 +2150,7 @@
           }
           renderRunCard();
         },
-        { signal: ctrl.signal, genreFocus: ge.focus || '', genreDesc: ge.desc || '' }
+        { signal: ctrl.signal, genreId: ge.id || '', genreFocus: ge.focus || '', genreDesc: ge.desc || '' }
       )]);
       markStage(3);
       const tModel = Date.now();
@@ -2781,7 +2940,25 @@
   function renderReport() {
     const d = activeDoc();
     const box = $('#reportScroll');
-    $('#rpMeta').innerHTML = d ? `<span>${(GRADES.find(g => g.id === d.gradeId) || { name: '未选年级' }).name}</span><span>·</span><span>${genreById(d.genreId).name}</span><span>·</span><span>${d.status === 'done' ? '已批改' : '待批改'}</span>` : '等待批改';
+    const ocrMeta = (() => {
+      if (!d) return '';
+      const o = d.ocrPages && d.ocrPages[(d.page || 0)];
+      if (o && o.lines && o.lines.length) return `<span>·</span><span>本地 OCR ${o.lines.length} 行</span>`;
+      if (d.ocrError) return `<span>·</span><span style="color:#b0552c">OCR 未就绪</span>`;
+      return '';
+    })();
+    const warnEl = $('#rpWarn');
+    if (warnEl) {
+      const c = d ? ensureOcrCheck(d) : null;
+      if (c && c.sim < 0.62 && c.conf >= 0.85) {
+        warnEl.innerHTML = `本地 OCR 与模型识别差异较大（相似度 ${Math.round(c.sim * 100)}%），批改可能依据了错字，建议对照原图核对。`;
+        warnEl.hidden = false;
+      } else {
+        warnEl.hidden = true;
+        warnEl.innerHTML = '';
+      }
+    }
+    $('#rpMeta').innerHTML = d ? `<span>${(GRADES.find(g => g.id === d.gradeId) || { name: '未选年级' }).name}</span><span>·</span><span>${genreById(d.genreId).name}</span><span>·</span><span>${d.status === 'done' ? '已批改' : '待批改'}</span>${ocrMeta}` : '等待批改';
     $('#aiBadge').textContent = d && d.result ? 'AI 批改完成' : 'AI 已就绪';
     if (!d) { box.innerHTML = emptyReport('还没有作文', '上传作文图片并点击「一键批改」，<br>这里会生成完整的批改报告。'); return; }
     if (!d.result) {
@@ -3170,20 +3347,24 @@
     return changed ? out : raw;
   }
 
-  function normalizePolishedParas(list, title) {
-    let out = (Array.isArray(list) ? list : [])
-      .map(x => String(x == null ? '' : x).trim()).filter(Boolean);
+  /* 规整润色稿段落：返回带 provenance 的版本。
+   * map[新段号] = 原段号 —— 彩块（marks）记的是原段号，
+   * 删掉题目行/重复段之后要按这张表重映射，否则彩块会落到别的段上。 */
+  function normalizePolishedFull(list, title) {
+    let items = (Array.isArray(list) ? list : [])
+      .map((x, i) => ({ t: String(x == null ? '' : x).trim(), i }))
+      .filter(o => o.t);
 
     /* ③ 先做段内相邻重复句清理：与标题无关，任何稿子都适用 */
-    out = out.map(t => dedupeSentences(t)).filter(Boolean);
+    items = items.map(o => ({ t: dedupeSentences(o.t), i: o.i })).filter(o => o.t);
 
     const T = bareTitle(title);
     if (T) {
       /* ① 整段就是题目：直接删 */
-      while (out.length && bareTitle(out[0]) === T) out = out.slice(1);
+      while (items.length && bareTitle(items[0].t) === T) items.shift();
       /* ② 段首是题目：只剥掉题目这一截 */
-      if (out.length) {
-        const raw = out[0];
+      if (items.length) {
+        const raw = items[0].t;
         if (bareTitle(raw).indexOf(T) === 0) {
           let i = 0, kept = 0;
           while (i < raw.length && kept < T.length) {
@@ -3192,7 +3373,7 @@
           }
           while (i < raw.length && /[\s《》「」“”\"'‘’：:，,。！？；、·|—]/.test(raw[i])) i++;
           const rest = raw.slice(i).trim();
-          if (rest) out[0] = rest; else out = out.slice(1);
+          if (rest) items[0] = { t: rest, i: items[0].i }; else items.shift();
         }
       }
     }
@@ -3204,12 +3385,12 @@
     const seenSent = new Set();
     const seenPara = new Set();
     const result = [];
-    for (const para of out) {
-      const pk = sentKey(para);
+    for (const para of items) {
+      const pk = sentKey(para.t);
       if (pk && seenPara.has(pk)) continue;          // 整段重复
       if (pk) seenPara.add(pk);
 
-      let sents = splitClauses(para);
+      let sents = splitClauses(para.t);
       // 段首小句与已出现过的完全相同 → 去掉
       while (sents.length > 1 && seenSent.has(sentKey(sents[0])) && sentKey(sents[0]).length >= REPEAT_MIN) {
         sents = sents.slice(1);
@@ -3217,9 +3398,13 @@
       const rest = sents.join('');
       if (!rest.trim()) continue;
       sents.forEach(x => { const k = sentKey(x); if (k) seenSent.add(k); });
-      result.push(rest.trim());
+      result.push({ t: rest.trim(), i: para.i });
     }
-    return result;
+    return { texts: result.map(o => o.t), map: result.map(o => o.i) };
+  }
+
+  function normalizePolishedParas(list, title) {
+    return normalizePolishedFull(list, title).texts;
   }
 
   function panePolish(R, g, d) {
@@ -3227,12 +3412,13 @@
     const title = R.essay.title || '未命名';
     const isDemo = !!(d && d.isDemo && typeof DEMO_POLISHED !== 'undefined');
 
-    let bodyParas, techList, marks, words, inRange;
+    let bodyParas, techList, marks, words, inRange, items, fmtAdded = [];
     if (isDemo) {
       // 演示稿：与参考版式逐字一致的润色稿，标记转成统一 marks
       bodyParas = DEMO_POLISHED.slice();
       marks = demoMarksOf(bodyParas);
       bodyParas = bodyParas.map(t => stripTechMarks(t));
+      items = bodyParas.map(t => ({ t, k: 'body' }));
       techList = DEMO_TECHNIQUES.slice();
       words = bodyParas.join('').replace(/\s/g, '').length;
       const rg = (g && g.range) || [450, 550];
@@ -3240,12 +3426,22 @@
     } else {
       // 真实稿：同一个润色器 + 同一份变更记录（与导出一致）
       const trace = [];
-      const polished = buildPolished(R, P, trace);
+      const gid = (d && d.genreId) || '';
+      const polished = buildPolished(R, P, trace, gid);
       marks = (trace && trace.marks) || [];
-      bodyParas = normalizePolishedParas(polished, title);
-      // 标题行被删掉后，marks 的段号要整体前移，否则彩块会落到别的段上
-      const shift = polished.length - bodyParas.length;
-      if (shift > 0) marks = marks.map(m => ({ ...m, para: m.para - shift })).filter(m => m.para >= 0);
+      /* 规整：删题目行/重复段，并按 provenance 把彩块段号重映射过去 */
+      const norm = normalizePolishedFull(polished, title);
+      bodyParas = norm.texts;
+      const idxOf = {};
+      norm.map.forEach((orig, ni) => { if (idxOf[orig] === undefined) idxOf[orig] = ni; });
+      marks = marks.map(m => (idxOf[m.para] === undefined ? null : { ...m, para: idxOf[m.para] })).filter(Boolean);
+      /* 特殊体裁：补齐称呼/问候/祝语/署名/日期这类格式行，并给出每行的排版类型。
+       * 与导出共用同一份 ZPFMT.layout，界面与报告不会两套格式。 */
+      const L = (window.ZPFMT && window.ZPFMT.layout)
+        ? window.ZPFMT.layout(bodyParas, marks, gid, { title, stu: (d && d.note) || '' })
+        : { items: bodyParas.map(t => ({ t, k: 'body' })), marks, added: [] };
+      items = L.items; marks = L.marks; fmtAdded = L.added || [];
+      bodyParas = items.map(x => x.t);
       const notes = buildPolishNotes(trace, P, polished);
       words = bodyParas.join('').replace(/\s/g, '').length;
       const rg = (g && g.range) || [0, 99999];
@@ -3304,9 +3500,10 @@
         <span class="cnt">${words} 字 · ${g.name}要求 ${g.label || ''}</span></div>
       <div class="polish-paper">
         ${title ? `<div class="pp-title">${esc(title)}</div>` : ''}
-        ${bodyParas.map((t, pi) => `<p>${paraHTML(t, pi)}</p>`).join('')}
+        ${items.map((x, pi) => `<p class="k-${x.k || 'body'}">${paraHTML(x.t, pi)}</p>`).join('')}
       </div>
       <div class="range-note${inRange ? '' : ' warn'}">${inRange ? '字数落在本年级区间内' : '字数偏离本年级要求区间，建议增删细节后重试'}</div>
+      ${fmtAdded.length ? `<div class="fmt-note">${esc(window.ZPFMT.noteText(fmtAdded, (d && d.genreId) || ''))}</div>` : ''}
       ${techHTML}
     </div>`;
   }
@@ -4197,9 +4394,12 @@
     return trace;
   }
 
-  function localPolish(P, trace) {
+  function localPolish(P, trace, genreId) {
     const cnt = v => String(v == null ? '' : v).replace(/\s/g, '').length;
     const arr = Array.isArray(P) ? P : [];
+    /* 特殊体裁：称呼、祝语、署名、日期是格式行，不能当正文扩写——
+     * 否则会出现「亲爱的妈妈：。窗外有车驶过，灯影在墙上滑了一下」这种句子。 */
+    const fmtMask = (window.ZPFMT && window.ZPFMT.mask) ? window.ZPFMT.mask(arr, genreId) : null;
     const feelMap = { 感动: '鼻子一酸，眼眶热了一下', 难过: '喉咙像塞了棉花', 开心: '嘴角压不住地往上翘', 高兴: '忍不住笑出声，又赶紧捂住嘴', 紧张: '手心全是汗，指尖发凉', 害怕: '后背沁出一层薄汗', 生气: '太阳穴突突地跳', 惭愧: '脸一直烧到耳根' };
     const verbMap = [
       [/踮|走过去/g, '踮着脚挪过去'],
@@ -4248,6 +4448,7 @@
     for (let i = 0; i < arr.length; i++) {
       let x = String(arr[i] == null ? '' : arr[i]).trim();
       if (!x) { out.push(''); continue; }
+      if (fmtMask && fmtMask[i] && fmtMask[i] !== 'body') { out.push(x); continue; }
       let changed = false;
 
       // 长句断句
@@ -4290,7 +4491,7 @@
     return out;
   }
 
-  function buildPolished(R, P, trace) {
+  function buildPolished(R, P, trace, genreId) {
     const ai = (R.report && R.report.polished) || (R.polished) || null;
     if (Array.isArray(ai) && ai.filter(x => x && String(x).trim().length > 2).length >= Math.max(1, Math.floor(P.length * 0.5))) {
       // AI 直接给出润色稿：按"逐段对照差异"归纳手法
@@ -4298,7 +4499,7 @@
       if (trace) enrichTraceFromDiff(trace, P, out);
       return out;
     }
-    return localPolish(P, trace);
+    return localPolish(P, trace, genreId);
   }
 
   /* AI 润色稿 vs 原文的差异归纳，用于生成"本次润色说明"
@@ -4542,17 +4743,30 @@
     // 润色稿：复用面板逻辑，同时记录本次改了哪些内容
     const polishTrace = [];
     const isDemoDoc = !!(d && d.isDemo && typeof DEMO_POLISHED !== 'undefined');
-    const rawPolished = isDemoDoc ? DEMO_POLISHED.map(stripTechMarks) : buildPolished(R, P, polishTrace);
-    /* 与界面同一个规整函数：AI 常把题目当成第一段返回，导出里也必须只留一个题目 */
-    const polished = normalizePolishedParas(rawPolished, R.essay.title || d.name || '');
+    const rawPolished = isDemoDoc ? DEMO_POLISHED.map(stripTechMarks) : buildPolished(R, P, polishTrace, d.genreId);
+    /* 与界面同一个规整函数：AI 常把题目当成第一段返回，导出里也必须只留一个题目。
+     * 用带 map 的版本回映射彩块段号 —— 比"整体前移 N 段"准，
+     * 因为去重可能删掉中间某段，整体前移会把彩块落到别的段上。 */
+    const norm = normalizePolishedFull(rawPolished, R.essay.title || d.name || '');
+    const polished = norm.texts;
     const polishNotes = buildPolishNotes(polishTrace, P, polished);
-    /* marks 的段号跟着前移，否则彩块会落到别的段上 */
-    const markShift = rawPolished.length - polished.length;
-    if (markShift > 0 && polishTrace && Array.isArray(polishTrace.marks)) {
+    if (polishTrace && Array.isArray(polishTrace.marks)) {
+      const idxOf = {};
+      norm.map.forEach((orig, ni) => { if (idxOf[orig] === undefined) idxOf[orig] = ni; });
       polishTrace.marks = polishTrace.marks
-        .map(m => ({ ...m, para: m.para - markShift })).filter(m => m.para >= 0);
+        .map(m => (idxOf[m.para] === undefined ? null : { ...m, para: idxOf[m.para] })).filter(Boolean);
     }
 
+
+    /* 导出与界面同一套锚定：用每页的 OCR 行框重算批注坐标，
+     * 没 OCR 的老记录保持原坐标，不会被导出成空白处的方块。 */
+    if (window.ZPOCR && d.ocrPages) {
+      const all = base.annos || [];
+      all.forEach(a => {
+        const ocr = d.ocrPages[(a.page || 1) - 1];
+        if (ocr) window.ZPOCR.anchor([a], ocr);
+      });
+    }
 
     // 小练笔：与右侧面板同源，按短板匹配通用练笔专题（内容与原文无关）
     const drills = buildDrills(R, P, g).map((b, i) => ({

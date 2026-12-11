@@ -2,6 +2,7 @@ const { app, BrowserWindow, shell, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const ocr = require('./ocr');
 
 /* ===== 用户数据目录（必须在 app ready 之前设置）=====
  * Electron 默认用 productName 作为 %APPDATA% 下的目录名。同一台电脑装两个
@@ -267,7 +268,24 @@ function bindSplashSafety() {
   });
 }
 
+/* ===== 本地 OCR · PaddleOCR（ONNX）=====
+ * 渲染进程把当前页画到 canvas 后传 RGB 像素过来，主进程常驻一个 OCR 实例，
+ * 只做识别，不落盘、不联网。安装即用，不需要用户配置任何服务。 */
+ipcMain.handle('zhipi:ocr', async (event, payload) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) {
+    throw new Error('非法来源');
+  }
+  const p = payload && typeof payload === 'object' ? payload : {};
+  return ocr.recognize({ width: p.width, height: p.height, data: p.data });
+});
+
+ipcMain.handle('zhipi:ocr-info', async () => {
+  try { return { ready: true, dir: ocr.modelDir() }; }
+  catch (e) { return { ready: false, error: String(e && e.message || e) }; }
+});
+
 app.whenReady().then(() => {
+  ocr.setAppPath(app.getAppPath());
   createSplash();
   bindSplashSafety();
   createMainWindow();
@@ -279,3 +297,6 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
+
+/* 退出时释放 OCR 实例（模型占几十 MB 内存） */
+app.on('before-quit', () => { ocr.destroy(); });

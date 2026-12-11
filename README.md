@@ -9,47 +9,50 @@
 
 ## 最新版本
 
-**v1.5.3** · 2026-11-23 · [发布说明](https://github.com/xilulita/zhipi-zzz/releases/tag/v1.5.3)
+**v1.5.7** · 2026-12-11 · [发布说明](https://github.com/xilulita/zhipi-zzz/releases/tag/v1.5.7)
 
 ### 直接下载
 
 | 文件 | 大小 | 说明 |
 |---|---|---|
-| [ziweixing-Setup-1.5.3.exe](https://github.com/xilulita/zhipi-zzz/releases/download/v1.5.3/ziweixing-Setup-1.5.3.exe) | 77 MB | Windows 安装包，下载后双击安装 |
-| [ziweixing-Setup-1.5.3.exe.blockmap](https://github.com/xilulita/zhipi-zzz/releases/download/v1.5.3/ziweixing-Setup-1.5.3.exe.blockmap) | 84 KB | 差分更新用，手动安装可忽略 |
+| [ziweixing-Setup-1.5.7.exe](https://github.com/xilulita/zhipi-zzz/releases/download/v1.5.7/ziweixing-Setup-1.5.7.exe) | 124 MB | Windows 安装包，下载后双击安装 |
+| [ziweixing-Setup-1.5.7.exe.blockmap](https://github.com/xilulita/zhipi-zzz/releases/download/v1.5.7/ziweixing-Setup-1.5.7.exe.blockmap) | 134 KB | 差分更新用，手动安装可忽略 |
 
 要求 Windows 10 / 11 x64。安装目录为 `%LOCALAPPDATA%\Programs\ziweixing`，可执行文件名为 `紫微星.exe`，桌面与开始菜单的快捷方式显示为「紫微星」。
 
+> 安装包比上一版大约多 47 MB：内置了 PaddleOCR 的中文模型（21 MB）与 ONNX 运行库（31 MB），换来的是**离线、零配置的本地文字识别**。
+
 ### 本次更新
 
-**开屏**
-- 新增「进入工作台」按钮，需点击才进入；按钮无描边，仅键盘 Tab 时显示焦点环
-- 就绪后 3 秒自动进入，提示文字实时倒计时，提前点击可立即进入
-- 闪屏被直接关闭时自动显示主窗，不会卡在无窗口状态
+**批改精度（本版重点）**
+- 内置本地 OCR：PaddleOCR PP-OCRv5（ONNX），由主进程加载，**安装即用、完全离线、不需要填任何 Key**
+- 批注改为按 OCR 识别出的文字行锚定：照片偏短、纸面留白多时，划线不会再落到空白处
+- 同一句话在文中出现多次时，按模型给出的位置择近，不会两条批注都钉在第一处
+- OCR 认错字、但原批注位置本来就压在文字行上时，自动吸附到该行继续用，不会整条消失
+- 词 / 句 / 段三级粒度：错别字、用词不当精确到 1~3 个字的词并收窄框；病句、润色按整句；结构、详略按段落
+- 批注名额按原文位置均匀取样，**保证每个段落都有批注**，不再出现「前两段批得很细、后面没人管」
+- 识别校对提示：模型识别与本地 OCR 差异过大时，报告头会提示「建议对照原图核对」
+- 手机拍歪的照片按四角点还原真实行高，批注框不再压到上下相邻的行
+- 多页稿按各页 OCR 纠正批注页码
 
-**导出**
-- 润色稿补齐四类写作手法彩色标签（动作细节 / 感官 / 修辞 / 议论改叙述）
-- 两侧白边从约 200px 压缩到 6px，图片完整不裁切，批注列保持 132px 可读下限
-- 文件名改为「姓名-题目-批改报告」，无题目时写「无标题作文」，不再带软件名
-- 「具体问题与修改思路」按维度生成各不相同的三步，并补上改后例句
+**体裁格式**
+- 书信、演讲稿的润色稿自动补齐格式：书信的称呼（顶格）、问候语、此致 / 敬礼（分行）、署名与日期（右下）；演讲的称呼与结束语
+- 倡议书不加「此致敬礼」，署名只写姓名
+- 界面与导出使用同一套格式规则，不会出现「页面显示对了、导出又错」
 
-**批改**
-- 润色稿去重：消除段内相邻重复句、跨段重复段首句、整段重复；「盼望着，盼望着」这类刻意复沓保留
-- 润色稿只保留一个居中题目，剥离 AI 常返回的重复标题
-
-**交互**
-- 删除作文改为先确认后删除，可点区域收回叉号本身，删除后 6 秒内可撤销
-- 删除时中止该稿正在进行的批改，避免请求跑完后写回历史
-- 修复删除后左侧栏、打开历史记录后四维权重、改名后报告不同步的问题
+**修复**
+- 导出报告里润色稿出现「前半句 + 前半句 + 后半句」重复文本
+- 导出时批注与界面坐标不一致
 
 **其他**
-- 移除废弃代码与 117 条无用 CSS 规则
+- 版本号与安装器同步至 1.5.7；安装目录、快捷方式、图标逻辑不变
 
 ### 历史版本
 
 | 版本 | 说明 |
 |---|---|
-| [v1.5.3](https://github.com/xilulita/zhipi-zzz/releases/tag/v1.5.3) | 开屏交互、导出排版、批改正确性修复（当前版本） |
+| [v1.5.7](https://github.com/xilulita/zhipi-zzz/releases/tag/v1.5.7) | 本地 OCR、批注锚定、词句段粒度与识别校对（当前版本） |
+| [v1.5.3](https://github.com/xilulita/zhipi-zzz/releases/tag/v1.5.3) | 开屏交互、导出排版、批改正确性修复 |
 | [v1.4.1](https://github.com/xilulita/zhipi-zzz/releases/tag/v1.4.1) | Slogan 更新与安装目录统一 |
 
 ---

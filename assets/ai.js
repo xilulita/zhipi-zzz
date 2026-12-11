@@ -47,6 +47,12 @@
       ? `\n体裁要求（重要）：\n- 本篇按「${genre}」批改。这类作文：${gdesc}\n- 批改侧重：${focus}。批注与总评要优先覆盖这些方面，该体裁的格式要求（如书信的称呼祝语署名、演讲的呼告号召）缺失时要明确指出。\n- 先核对文章实际内容是否属于该体裁：若明显不符（如选了议论文但全文是记事），不要硬套所选体裁的标准，按文章实际类型批改，并在总评开头用一句话提醒用户切换体裁。\n`
       : '';
 
+    /* 特殊体裁（书信 / 演讲）的格式硬约束：格式本身是得分点，
+     * 润色稿必须带着称呼、祝语、署名、日期这一整套出场，
+     * 具体条目由 assets/gfmt.js 统一维护，界面与导出共用同一份规则。 */
+    const gid = (opts && opts.genreId) || '';
+    const fmtRule = (global.ZPFMT && global.ZPFMT.promptRule) ? global.ZPFMT.promptRule(gid) : '';
+
     return `你是一位资深的${grade}语文教师，正在批改一篇${genre}。请先逐字识别图片中的手写作文，再按以下四个维度评分并给出批注。
 ${genreRule}
 评分维度：
@@ -79,11 +85,18 @@ ${dims}
    - dele（删改）：1~3 条，指出重复啰嗦、与中心无关、或可以合并的句子，并说明删掉后为什么更好。
    四类都要有：挑错（err）之外，一定要给出"怎么写更好"（polish）和"哪里写得好"（good），不要整篇只挑毛病。
    每条必须包含：原文引用 quote（必须是图中真实存在的句子，逐字照抄）、点评 comment、所在页码 page（从 1 开始，只有一页时填 1）、位置坐标。
+   - **逐字要求（硬性）**：quote 必须能在图片原文里逐字找到，不得改写、不得把两句并成一句、不得补标点。找不到原句就不要写这条批注，另选一句。
+   - **批改粒度（word / sentence / paragraph）**：
+     · word：错别字、用词不当、搭配错误，必须用 word 字段精确到被点名的 1~3 个字（如「绊住」「拣菜」），quote 仍填它所在的整句；
+     · sentence：病句、语序、标点、润色建议、好句赏析，scope 填 sentence，quote 填这一整句；
+     · paragraph：段落结构、详略、段落顺序、偏离中心，scope 填 paragraph，quote 填该段的第一句。
+     每条都要在 scope 字段声明粒度，不要所有批注都停在"整段写得不错"这种空话上。
+   - 坐标 x/y/w/h 仍按 quote 在图片上的真实位置估计；系统会再用本地 OCR 的文字行校正，估不准也不会扣分，但请不要把坐标都写成同一处。
    坐标规则非常重要：坐标相对于该条批注所在的【那一页】图片，图片左上角为 (0,0)，右下角为 (1,1)。x/y 是 quote 实际文字区域左上角，w/h 是宽高，均为 0~1 小数；必须满足 x+w<=1、y+h<=1。矩形要贴住 quote 的首字与末字，行中心与文字中心一致，不要固定整行宽度，不要放在行间空白。若无法确定真实位置，设置 located=false，不要编造坐标。
 6. 总评 200~400 字，要有具体表扬、具体问题、可执行建议。
 7. 额外给出一版**润色后全文** polished。这是给学生看的"范文升级版"，要求**看得出明显变化**，不能只是把原句改通顺：
    - 篇幅（**硬性要求**）：${wordRule}
-     段落数与原文一致，情节与结构不变；字数不够时靠删掉空话、合并重复句来压，
+     段落数与原文正文段落一致（书信的称呼、问候语、祝语、署名、日期，演讲的称呼、结束语等格式行不计入）；情节与结构不变；字数不够时靠删掉空话、合并重复句来压，
      不要靠堆砌形容词凑数；确实还超，就优先删与中心无关的旁枝。
    - 细节：每个关键情节补 1~2 处慢镜头——手怎么动、肩膀怎么塌、呼吸怎么变、空气里是什么味道；
    - 修辞：比喻至少 2 处、拟人至少 1 处，喻体必须来自日常生活且贴切（"像被反复折过的纸"好过"像蝴蝶"）；
@@ -92,7 +105,7 @@ ${dims}
    - 保留原文所有真实情节与人物，不新增事件、不换主题、不写成另一个故事；
    - **严禁重复（硬性要求）**：同一句话、同一段话只许出现一次。不要为了凑字数把某个句子或整段再抄一遍；写完后请自查，任何两个句子（含分号隔开的半句）若字面相同，必须删掉后一个。
    - **不要在 polished 数组里放标题**：title 字段已经有题目了，polished 只放正文段落，第一段不要重复题目。
-   - 分段数组，每项一段，纯文本不带 HTML，不要写"润色后"之类的标签。
+   - 分段数组，每项一段，纯文本不带 HTML，不要写"润色后"之类的标签。${fmtRule}
 
 8. 只输出 JSON，不要任何解释文字、不要 markdown 代码块。
 
@@ -108,7 +121,7 @@ ${dims}
   },
   "highlights": [{"title": "亮点小标题", "detail": "具体说明并引用原句"}],
   "issues": [{"title": "问题小标题", "severity": "high|mid|low", "desc": "问题说明", "quote": "原文原句", "fix": "修改建议"}],
-  "annotations": [{"type": "good|err|polish|dele", "quote": "原文原句", "comment": "点评", "page": 1, "located": true, "x": 0.08, "y": 0.22, "w": 0.31, "h": 0.035}],
+  "annotations": [{"type": "good|err|polish|dele", "quote": "原文整句（逐字照抄）", "word": "被点名的词或字，没有就填空字符串", "scope": "word|sentence|paragraph", "comment": "点评", "page": 1, "located": true, "x": 0.08, "y": 0.22, "w": 0.31, "h": 0.035}],
   "review": "总评正文",
   "polished": ["润色后的第一段", "润色后的第二段"]
 }`;
@@ -598,6 +611,78 @@ ${dims}
       });
     }
 
+    /* ---------- 批注选取：按原文位置均匀取样，保证每段都有 ----------
+     * 之前是「类型保底 + 原顺序补足」，模型若把批注按段落顺序输出，
+     * 第 3 段以后会被上限截掉，学生看到的就是"前两段批得很细、后面没人管"。
+     * 这里改成三步：① 每段先占一条；② 补足类型名额；③ 剩余名额按位置均匀铺开。 */
+    const _normTxt = s => String(s == null ? '' : s)
+      .replace(/[\s　]/g, '')
+      .replace(/[，。！？、；：""''（）《》〈〉【】…—·,.!?;:"'()<>\[\]-]/g, '');
+    const _essayN = _normTxt(paras.join(''));
+    const _paraLen = paras.map(p => _normTxt(p).length);
+    const _paraStart = (() => { let acc = 0; return _paraLen.map(L => { const st = acc; acc += L; return st; }); })();
+    const _posOf = a => {
+      const q = _normTxt(a && a.quote).slice(0, 16);
+      if (!q) return -1;
+      return _essayN.indexOf(q);
+    };
+    const _paraOf = a => {
+      const pos = _posOf(a);
+      if (pos < 0) return -1;
+      for (let i = paras.length - 1; i >= 0; i--) if (pos >= _paraStart[i]) return i;
+      return 0;
+    };
+    /* 从候选里挑 cap 条：每段保底 1 条 + 类型名额 + 位置均匀 */
+    const _pickSpread = (pool, cap, typeNeed) => {
+      if (cap <= 0 || !pool || !pool.length) return [];
+      const picked = [];
+      const chosen = new Set();
+      const push = a => {
+        if (!a || chosen.has(a) || picked.length >= cap) return;
+        chosen.add(a); picked.push(a);
+      };
+      const posKey = a => { const p = _posOf(a); return p < 0 ? 1e9 : p; };
+      const paraKey = a => { const p = _paraOf(a); return p < 0 ? 9999 : p; };
+
+      // ① 每段先取一条：优先该段里的类型保底成员，其次该段第一条
+      const groups = new Map();
+      pool.forEach(a => {
+        const k = paraKey(a);
+        if (!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(a);
+      });
+      Array.from(groups.keys()).sort((x, y) => x - y).forEach(k => {
+        if (picked.length >= cap) return;
+        const arr = groups.get(k);
+        let best = arr[0], rank = 9;
+        arr.forEach(a => {
+          const r = floorPick.has(a) ? 0 : 1;
+          if (r < rank) { rank = r; best = a; }
+        });
+        push(best);
+      });
+
+      // ② 类型名额（润色/好句/删改/病句）：在未选的同类里按位置均匀取
+      Object.keys(typeNeed || {}).forEach(t => {
+        const need = (typeNeed[t] || 0) - picked.filter(a => a.type === t).length;
+        if (need <= 0) return;
+        const cands = pool.filter(a => a.type === t && !chosen.has(a)).sort((x, y) => posKey(x) - posKey(y));
+        for (let k = 0; k < need && cands.length; k++) {
+          const idx = Math.min(cands.length - 1, Math.floor((k + 0.5) * cands.length / need));
+          push(cands[idx]);
+        }
+      });
+
+      // ③ 剩余名额按位置均匀铺开（后半篇不会因为排在后面被截掉）
+      const rest = pool.filter(a => !chosen.has(a)).sort((x, y) => posKey(x) - posKey(y));
+      const need2 = cap - picked.length;
+      for (let k = 0; k < need2 && rest.length; k++) {
+        const idx = Math.min(rest.length - 1, Math.floor((k + 0.5) * rest.length / need2));
+        push(rest[idx]);
+      }
+      return picked;
+    };
+
     const CAP_TOTAL = PAGES <= 1 ? 10 : Math.min(18, PAGES * 6);   // 单页 10 条；多页平均每页 5~6 条
     const CAP_MIN_PAGE = PAGES <= 1 ? 10 : 4;                       // 多页时每页至少争取 4 条
 
@@ -639,14 +724,8 @@ ${dims}
 
     let annosPick;
     if (PAGES <= 1) {
-      // 单页：先放保底的类型，再按原顺序补足到上限
-      const picked = rawAnnos.filter(a => floorPick.has(a));
-      for (const a of rawAnnos) {
-        if (picked.length >= CAP_TOTAL) break;
-        if (!floorPick.has(a)) picked.push(a);
-      }
-      // 保持原文出现顺序，编号才连贯
-      annosPick = picked.slice(0, CAP_TOTAL)
+      // 单页：每段保底一条 + 类型名额 + 按位置均匀补足
+      annosPick = _pickSpread(rawAnnos, CAP_TOTAL, TYPE_FLOOR)
         .sort((x, y) => rawAnnos.indexOf(x) - rawAnnos.indexOf(y));
     } else {
       const buckets = new Map();
@@ -705,21 +784,18 @@ ${dims}
         used++;
       }
 
-      // 第 3 步：按配额取——先放该页的类型保底，再按顺序补足，最后还原原文顺序
+      // 第 3 步：按配额取——页内同样「每段保底一条 + 类型名额 + 位置均匀」
       annosPick = [];
       for (let p = 1; p <= PAGES; p++) {
         const b = buckets.get(p);
         const q = quota.get(p);
         if (!q) continue;
-        const floorSet = new Set(floorByPage.get(p));
-        const take = [];
-        b.forEach(a => { if (floorSet.has(a) && take.length < q) take.push(a); });
-        for (const a of b) {
-          if (take.length >= q) break;
-          if (!floorSet.has(a) && !take.includes(a)) take.push(a);
-        }
-        // 还原到该页内的原始出现顺序
-        take.sort((x, y) => b.indexOf(x) - b.indexOf(y));
+        const take = _pickSpread(b, q, {
+          polish: q >= 3 ? 1 : 0,
+          good: q >= 3 ? 1 : 0,
+          err: Math.min(2, q),
+          dele: q >= 4 ? 1 : 0
+        }).sort((x, y) => b.indexOf(x) - b.indexOf(y));
         annosPick = annosPick.concat(take);
       }
     }
@@ -779,6 +855,24 @@ ${dims}
         id: 'a' + i, no: seq,
         page: pg,
         type: a.type,
+        /* 保留原句与词级锚点：本地 OCR 靠它们把批注钉到真实文字行上。
+         * 以前只把引文塞进 html，后续拿不到 quote，只能退回去用模型猜的坐标。 */
+        quote: String(a.quote || ''),
+        /* 词级锚点必须真的在引文里：模型偶尔会给出对不上的词，
+         * 对不上就退回句级，否则框会缩到一个不存在的位置。 */
+        word: (() => {
+          const w = String(a.word || '').trim();
+          if (!w) return '';
+          const qn = String(a.quote || '').replace(/\s/g, '');
+          return qn.indexOf(w.replace(/\s/g, '')) >= 0 ? w : '';
+        })(),
+        scope: (() => {
+          const sc = String(a.scope || '').toLowerCase();
+          const w = String(a.word || '').trim();
+          const qn = String(a.quote || '').replace(/\s/g, '');
+          if (sc === 'word' && w && qn.indexOf(w.replace(/\s/g, '')) < 0) return 'sentence';
+          return sc || (w ? 'word' : 'sentence');
+        })(),
         // 左右侧：按页内顺序左右交替，避免全堆一侧
         side: seq % 2 === 1 ? 'left' : 'right',
         html: `<b>“${escShort(a.quote, 26)}”</b>　${escShort(a.comment, 90)}`,

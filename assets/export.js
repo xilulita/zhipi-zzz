@@ -19,6 +19,7 @@
       stu: (d.note && d.note !== '未命名') ? d.note : '',
       grade: g.name, genre: ge.name, total: g.total, label: g.label,
       words: R.essay.words, paras: P, score: sc, level: lv,
+      genreId: d.genreId || '',
       annos: R.annos || [],
       // 统一字段名：兼容 AI 返回的 title/detail/severity 与旧版 t/d/sev
       highlights: (R.report.highlights || []).map(h => ({
@@ -394,6 +395,12 @@
     font-weight:800;margin-bottom:12px;letter-spacing:1.2px}
   .paper-txt p{font-family:"Songti SC","SimSun",serif;font-size:15.2px;line-height:2.4;
     text-indent:2em;margin:0 0 10px;text-align:justify;color:#33363f;word-break:break-word}
+  /* 书信/演讲格式行：称呼顶格，「敬礼」顶格，署名与日期靠右下 */
+  .paper-txt p.k-salute,.paper-txt p.k-wishb{text-indent:0}
+  .paper-txt p.k-greet,.paper-txt p.k-wisha{text-indent:2em}
+  .paper-txt p.k-sign,.paper-txt p.k-date{text-indent:0;text-align:right;padding-right:2em;margin-bottom:0}
+  .paper-txt p.k-date{margin-bottom:10px}
+  .fmt-note{margin:8px 2px 0;font-size:10.6px;color:#9a958c;letter-spacing:.02em}
   `;
 
   const CSS_BLOCKS = EXPORT_CSS;
@@ -1164,9 +1171,11 @@ function hexA(hex, a) {
       const en = Math.max(st, Math.min(raw.length, m.end));
       if (en <= st) return;
       if (st > cursor) out += esc(raw.slice(cursor, st));
-      /* 只对四类手法上色；detail 类（通用补写）保持正文原样，与界面一致 */
+      /* 只对四类手法上色；detail 类（通用补写）保持正文原样，与界面一致。
+       * ⚠ 不上色的分支也必须推进游标——否则下一轮会从旧位置再抄一遍，
+       * 导出件里会出现「前半句 + 前半句 + 后半句」这种重复。 */
       const TECHS = { action: 1, sense: 1, rhetoric: 1, theme: 1 };
-      if (!TECHS[m.key]) { out += esc(raw.slice(st, en)); return; }
+      if (!TECHS[m.key]) { out += esc(raw.slice(st, en)); cursor = en; return; }
       out += `<mark class="ph ph-${m.key}">${esc(raw.slice(st, en))}</mark>`;
       cursor = en;
     });
@@ -1331,17 +1340,24 @@ function hexA(hex, a) {
           }).join('')}
         </ul>` : ''}`;
     }
+    const raw = o.polished || [];
+    const body = normalizePolished(raw, o.title);
+    const shift = raw.length - body.length;
+    const marks0 = shift > 0
+      ? (o.polishMarks || []).map(m => ({ ...m, para: m.para - shift })).filter(m => m.para >= 0)
+      : (o.polishMarks || []);
+    /* 特殊体裁格式：与界面同一份 ZPFMT.layout —— 称呼顶格、祝语分行、
+     * 署名与日期靠右；缺的格式行由它补齐，导出件不会比界面少一截。 */
+    const L = (window.ZPFMT && window.ZPFMT.layout)
+      ? window.ZPFMT.layout(body, marks0, o.genreId, { title: o.title, stu: o.stu })
+      : { items: body.map(t => ({ t, k: 'body' })), marks: marks0, added: [] };
+    const fmtNote = (L.added && L.added.length)
+      ? `<div class="fmt-note">${esc(window.ZPFMT.noteText(L.added, o.genreId))}</div>`
+      : '';
     return `<div class="sec">润色后文章${lvTag ? `<span class="tag">${esc(lvTag)}</span>` : ''}</div>
       <div class="paper-txt"><div class="t">${esc(o.title)}</div>
-        ${(() => {
-          const raw = o.polished || [];
-          const body = normalizePolished(raw, o.title);
-          const shift = raw.length - body.length;
-          const marks = shift > 0
-            ? (o.polishMarks || []).map(m => ({ ...m, para: m.para - shift })).filter(m => m.para >= 0)
-            : (o.polishMarks || []);
-          return body.map((t, pi) => `<p>${hlText(t, pi, marks)}</p>`).join('');
-        })()}</div>
+        ${L.items.map((p, pi) => `<p class="k-${p.k || 'body'}">${hlText(p.t, pi, L.marks)}</p>`).join('')}</div>
+      ${fmtNote}
       ${(() => {
         /* 与界面 Tab4 同构：彩色手法标签 + 条目清单。
          * 手法名与配色取同一张表，marks 用的是语义键（rhetoric/action/…），
@@ -1669,5 +1685,5 @@ function hexA(hex, a) {
     setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 1500);
   }
 
-  global.ZPEXPORT = { collect, buildDocument, exportHTML, exportPDFWeb, outlineData, __getBlocks: getBlocks, __sec: { secCover, secBoardBlocks, tabOverview, secOutline } };
+  global.ZPEXPORT = { collect, buildDocument, exportHTML, exportPDFWeb, outlineData, __getBlocks: getBlocks, __sec: { secCover, secBoardBlocks, tabOverview, secOutline, secPolish } };
 })(window);

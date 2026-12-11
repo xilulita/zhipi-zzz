@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld('ZPNATIVE', {
   // 两者都会先弹原生「保存到」对话框，用户选好位置后才写盘；取消返回 { canceled: true }
   exportPDF: (html, suggestName) => ipcRenderer.invoke('zhipi:export-pdf', { html, suggestName }),
   saveHTML: (html, suggestName) => ipcRenderer.invoke('zhipi:save-html', { html, suggestName }),
+  // 本地 OCR：传入当前页的 RGB 像素（与界面同一坐标系），返回行文本 + 行框
+  ocr: (pixels, width, height) => ipcRenderer.invoke('zhipi:ocr', { data: pixels, width, height }),
+  ocrInfo: () => ipcRenderer.invoke('zhipi:ocr-info'),
   // 是否具备原生保存能力（网页版回落到浏览器下载）
-  hasPDF: true
+  hasPDF: true,
+  hasOCR: true
 });

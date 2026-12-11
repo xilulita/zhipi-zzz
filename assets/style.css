@@ -1284,6 +1284,20 @@ canvas-wrap img{-webkit-user-drag:none}
 .polish-paper p{font-family:var(--serif);font-size:11.5px;line-height:2;color:#2f3238;
   text-indent:2em;margin:0 0 7px;text-align:justify}
 .polish-paper p:last-child{margin-bottom:0}
+/* 书信/演讲的格式行：称呼与「敬礼」顶格，署名、日期靠右下。
+ * 与导出件同一套规则（assets/gfmt.js 给出每行的 k）。 */
+.polish-paper p.k-salute,.polish-paper p.k-wishb{text-indent:0}
+.polish-paper p.k-greet,.polish-paper p.k-wisha{text-indent:2em}
+.polish-paper p.k-sign,.polish-paper p.k-date{text-indent:0;text-align:right;padding-right:2em}
+.polish-paper p.k-sign{margin-bottom:2px}
+.fmt-note{font-size:9px;color:#9a958c;margin-top:6px;text-align:center;letter-spacing:.02em}
+/* 识别校对提示：本地 OCR 与模型识别差太多时，提醒核对原图 */
+.rp-warn{margin:0 0 8px;padding:6px 8px;border:1px solid #f0ddc4;border-radius:7px;
+  background:#fdf5ea;color:#9a5f24;font-size:10px;line-height:1.65}
+/* 批注卡片：这句话在图上找不到时的标记（该卡不画引线） */
+.anno-off{display:inline-block;margin-left:5px;padding:1px 4px;border-radius:3px;
+  font-size:8.5px;font-weight:600;color:#9a7b46;background:#fbf2df;vertical-align:1px}
+
 /* 四类手法彩色片段：底色 = 手法色 12%，文字 = 手法色，其余正文保持黑。
  * 关键：与正文字号、行高、字重完全一致（不加粗、不改字号），
  * 只靠颜色和浅底色区分，这样"批改痕迹"与演示范文是同一套观感。 */
